@@ -10,6 +10,8 @@ class StoreTicketOrderRequest extends FormRequest
 {
     public function rules(): array
     {
+        $parCarte = $this->input('payment_method') === 'card';
+
         return [
             'items' => ['required', 'array', 'min:1', 'max:10'],
             'items.*.ticket_type_id' => [
@@ -21,15 +23,18 @@ class StoreTicketOrderRequest extends FormRequest
             // service, qui connait la jauge restante sous verrou.
             'items.*.quantity' => ['required', 'integer', 'min:1', 'max:50'],
 
+            'payment_method' => ['nullable', Rule::in(['mobile_money', 'card'])],
             'buyer_name' => ['required', 'string', 'max:120'],
-            'buyer_phone' => ['required', 'string', 'max:20', new CameroonPhone],
+            'buyer_phone' => $parCarte
+                ? ['required', 'string', 'min:6', 'max:20']
+                : ['required', 'string', 'max:20', new CameroonPhone],
             'buyer_email' => ['nullable', 'email:rfc', 'max:255'],
         ];
     }
 
     protected function prepareForValidation(): void
     {
-        if ($this->filled('buyer_phone')) {
+        if ($this->input('payment_method') !== 'card' && $this->filled('buyer_phone')) {
             $this->merge(['buyer_phone' => CameroonPhone::normalize($this->input('buyer_phone'))]);
         }
     }

@@ -129,6 +129,8 @@ class TicketingService
                 TicketOrderItem::create([...$line, 'ticket_order_id' => $order->id]);
             }
 
+            $parCarte = ($buyer['payment_method'] ?? 'mobile_money') === 'card';
+
             $transaction = Transaction::create([
                 'reference' => Transaction::generateReference(TransactionType::Ticket),
                 'type' => TransactionType::Ticket,
@@ -139,7 +141,9 @@ class TicketingService
                 'payer_name' => $order->buyer_name,
                 'payer_phone' => $order->buyer_phone,
                 'payer_email' => $order->buyer_email,
-                'payment_method' => PaymentMethod::fromCameroonPhone($order->buyer_phone),
+                'payment_method' => $parCarte
+                    ? PaymentMethod::Card
+                    : PaymentMethod::fromCameroonPhone($order->buyer_phone),
                 'expires_at' => $order->expires_at,
                 'ip_address' => $request->ip(),
                 'user_agent' => $request->userAgent(),

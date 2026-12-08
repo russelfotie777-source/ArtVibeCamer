@@ -168,6 +168,16 @@ Route::prefix('v1')->group(function () {
 
                 Route::put('settings', [Admin\SettingController::class, 'update']);
             });
+
+            /*
+            | Tresorerie et retraits Elgiopay : reserves au super_admin.
+            */
+            Route::middleware('can.do:canAdministrate')->prefix('treasury')->group(function () {
+                Route::get('wallets', [Admin\TreasuryController::class, 'wallets']);
+                Route::get('payouts', [Admin\TreasuryController::class, 'payouts']);
+                Route::post('validate-recipient', [Admin\TreasuryController::class, 'validateRecipient']);
+                Route::post('payouts', [Admin\TreasuryController::class, 'storePayout']);
+            });
         });
     });
 });

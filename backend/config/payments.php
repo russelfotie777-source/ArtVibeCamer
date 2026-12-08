@@ -69,38 +69,24 @@ return [
             'base_url' => env('ELGIOPAY_BASE_URL', 'https://sandbox-api.elgiopay.com'),
 
             /*
-             * Elgiopay delivre deux cles par application.
+             * Elgiopay delivre un couple de cles par application.
              *
-             *   sk_...  Cle secrete. Elle authentifie nos appels serveur et
-             *           elle seule autorise a encaisser et a retirer : a
-             *           traiter comme un mot de passe.
-             *   pk_...  Cle publique, prevue pour les parcours ou le
-             *           navigateur s'adresse directement a la passerelle.
-             *           Nous n'en sommes pas la, tout passe par notre API.
-             *           Elle est conservee ici pour garder le couple lisible
-             *           et pouvoir verifier que les deux cles appartiennent
-             *           au meme environnement.
+             *   pk_test_... / pk_live_...  Cle publique utilisee en jeton Bearer
+             *                              selon la specification OpenAPI 3.1.0.
+             *   sk_test_... / sk_live_...  Cle secrete conservee si un endpoint
+             *                              ou une revision future l'exige.
              *
-             * `ELGIOPAY_API_KEY` reste lu en dernier recours : c'etait le nom
-             * de la variable quand une seule cle existait.
+             * `ELGIOPAY_API_KEY` reste lu en dernier recours pour garder la
+             * compatibilite avec les anciens deploiements.
              */
             'secret_key' => env('ELGIOPAY_SECRET_KEY') ?: env('ELGIOPAY_API_KEY'),
-            'public_key' => env('ELGIOPAY_PUBLIC_KEY'),
+            'public_key' => env('ELGIOPAY_PUBLIC_KEY') ?: env('ELGIOPAY_API_KEY'),
 
             /*
              * Laquelle des deux cles authentifie nos appels serveur :
-             * `secrete` ou `publique`.
-             *
-             * `secrete` est le reglage correct, celui qu'annonce leur
-             * tableau de bord. Mais le 10 octobre 2026 leur bac a sable
-             * repond 401 a la cle secrete et 200 a la publique, verifie sur
-             * `GET /api/v1/balance` avec les deux cles du meme couple.
-             * Le reglage existe pour ne pas avoir a choisir entre encaisser
-             * et rester conforme a leur documentation : on suit le bac a
-             * sable la ou il est, et on rebascule sur `secrete` des qu'ils
-             * corrigent, sans toucher au code.
+             * `publique` (reglage officiel OpenAPI 3.1.0) ou `secrete`.
              */
-            'auth_key' => env('ELGIOPAY_AUTH_KEY', 'secrete'),
+            'auth_key' => env('ELGIOPAY_AUTH_KEY', 'publique'),
 
             // whsec_... Affiche une seule fois a la creation et a chaque
             // rotation : sans lui, aucune notification n'est acceptee.
@@ -109,6 +95,13 @@ return [
             // Tolerance sur l'horodatage de signature, en secondes.
             // Au-dela, la notification est traitee comme un rejeu.
             'signature_tolerance' => (int) env('ELGIOPAY_SIGNATURE_TOLERANCE', 300),
+
+            /*
+             * Plafond Mobile Money documente par Elgiopay (MOBILE_MONEY_MAX_AMOUNT)
+             * pour un encaissement ou un retrait unitaire. Les paiements par carte
+             * bancaire restent bornes par `payments.max_amount`.
+             */
+            'mobile_money_max_amount' => (int) env('ELGIOPAY_MOBILE_MONEY_MAX_AMOUNT', 500_000),
 
             /*
              * Plafond d'appels sortants, toutes requetes confondues et tous

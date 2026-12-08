@@ -28,7 +28,7 @@ class TicketController extends Controller
     {
         $result = $this->ticketing->createOrder(
             $request->validated('items'),
-            $request->safe()->only(['buyer_name', 'buyer_phone', 'buyer_email']),
+            $request->safe()->only(['buyer_name', 'buyer_phone', 'buyer_email', 'payment_method']),
             $request,
         );
 

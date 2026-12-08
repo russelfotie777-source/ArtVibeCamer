@@ -68,6 +68,7 @@ class StoreRegistrationRequest extends FormRequest
             'members.*.full_name' => ['required', 'string', 'max:120'],
             'members.*.photo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:4096'],
 
+            'payment_method' => ['nullable', Rule::in(['mobile_money', 'card'])],
             'payer_phone' => ['nullable', 'string', 'max:20', new CameroonPhone],
 
             'accepts_terms' => ['required', 'accepted'],

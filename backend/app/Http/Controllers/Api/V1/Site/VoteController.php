@@ -33,4 +33,3 @@ class VoteController extends Controller
         ], 201);
     }
 }
-

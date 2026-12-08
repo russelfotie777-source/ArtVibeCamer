@@ -17,11 +17,13 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Elgiopay — collecte MTN Mobile Money et Orange Money.
+ * Elgiopay — collecte Mobile Money (MTN / Orange), cartes bancaires et retraits.
  *
- * Parcours asynchrone : on declenche la collecte, l'operateur envoie une
- * demande de code sur le telephone du payeur, et Elgiopay notifie le resultat
- * sur notre webhook. La transaction reste `processing` entre les deux.
+ * Parcours aligne sur la specification OpenAPI 3.1.0 :
+ *  - Mobile Money : collecte asynchrone par channel_code (MTN_CMR, ORANGE_CMR)
+ *    avec push USSD et confirmation par webhook signe HMAC-SHA256.
+ *  - Carte bancaire : session widget Stripe Elements + 3D Secure renvoyant une
+ *    URL de redirection securisee.
  *
  * L'URL de notification se configure dans le tableau de bord Elgiopay, et non
  * par requete : https://<domaine>/api/v1/webhooks/payments/elgiopay
@@ -30,6 +32,9 @@ class ElgiopayGateway implements PaymentGateway
 {
     /** Tolerance recommandee par Elgiopay sur l'horodatage de signature. */
     private const TOLERANCE_DEFAUT = 300;
+
+    /** Plafond Mobile Money documente par Elgiopay (MOBILE_MONEY_MAX_AMOUNT). */
+    private const PLAFOND_MOBILE_MONEY_DEFAUT = 500_000;
 
     /**
      * Statut HTTP de la derniere lecture de solde.
@@ -66,24 +71,24 @@ class ElgiopayGateway implements PaymentGateway
     /**
      * Cle envoyee en jeton Bearer.
      *
-     * Normalement la secrete. Le bac a sable Elgiopay refusant la sienne en
-     * 401 au 10 octobre 2026, `ELGIOPAY_AUTH_KEY` permet de pointer la
-     * publique sans rien changer d'autre.
+     * La specification OpenAPI 3.1.0 utilise officiellement `pk_test_...` et
+     * `pk_live_...` (mode `publique`). Le mode `secrete` reste disponible via
+     * `ELGIOPAY_AUTH_KEY=secrete`.
      */
     public function cleDAuthentification(): string
     {
         return (string) match ($this->modeDAuthentification()) {
-            'publique' => $this->config['public_key'] ?? '',
-            default => $this->config['secret_key'] ?? '',
+            'secrete' => $this->config['secret_key'] ?? '',
+            default => $this->config['public_key'] ?? '',
         };
     }
 
-    /** `secrete` ou `publique`. Tout autre valeur retombe sur `secrete`. */
+    /** `publique` (defaut OpenAPI 3.1.0) ou `secrete`. */
     public function modeDAuthentification(): string
     {
-        return ($this->config['auth_key'] ?? 'secrete') === 'publique'
-            ? 'publique'
-            : 'secrete';
+        return ($this->config['auth_key'] ?? 'publique') === 'secrete'
+            ? 'secrete'
+            : 'publique';
     }
 
     /**
@@ -113,9 +118,13 @@ class ElgiopayGateway implements PaymentGateway
 
     public function initiate(Transaction $transaction): PaymentIntent
     {
-        $methode = $this->methodePourOperateur($transaction->payer_phone);
+        if ($transaction->payment_method === PaymentMethod::Card) {
+            return $this->initierPaiementCarte($transaction);
+        }
 
-        if ($methode === null) {
+        $canal = $this->canalPourOperateur($transaction->payer_phone);
+
+        if ($canal === null) {
             // Sans operateur identifie, la collecte partirait vers le mauvais
             // reseau et echouerait apres coup. Autant le dire tout de suite.
             return new PaymentIntent(
@@ -124,10 +133,21 @@ class ElgiopayGateway implements PaymentGateway
             );
         }
 
+        $plafondMobileMoney = $this->plafondMobileMoney();
+
+        if ($transaction->amount > $plafondMobileMoney) {
+            $limiteFormatee = number_format($plafondMobileMoney, 0, ',', ' ');
+
+            return new PaymentIntent(
+                status: TransactionStatus::Failed,
+                failureReason: "Le paiement Mobile Money est limité à {$limiteFormatee} FCFA par opération. Utilisez le paiement par carte bancaire ou fractionnez votre commande.",
+            );
+        }
+
         $reponse = $this->client()->post('/api/v1/payments', [
             'amount' => $transaction->amount,
             'currency' => $transaction->currency,
-            'payment_method' => $methode,
+            'channel_code' => $canal,
             'customer_phone' => $this->msisdn($transaction->payer_phone),
             'customer_name' => $transaction->payer_name,
             'customer_email' => $transaction->payer_email,
@@ -167,9 +187,53 @@ class ElgiopayGateway implements PaymentGateway
             providerReference: $corps['transaction_id'] ?? null,
             // Non nul pour les parcours par page hebergee (carte).
             redirectUrl: $corps['payment_url'] ?? null,
-            instructions: $this->consignes($methode),
+            instructions: $this->consignes($canal),
             fees: $this->entierOuNull($frais),
             netAmount: $this->entierOuNull($net),
+            raw: $this->nettoyer($corps),
+        );
+    }
+
+    /**
+     * Cree une session hebergee de paiement par carte bancaire (Stripe Elements
+     * + 3D Secure) via POST /api/v1/card-payment/sessions.
+     *
+     * L'URL obtenue est valable 30 minutes a usage unique, avec montant, devise
+     * et reference figes cote serveur.
+     */
+    private function initierPaiementCarte(Transaction $transaction): PaymentIntent
+    {
+        $charge = array_filter([
+            'amount' => $transaction->amount,
+            'currency' => $transaction->currency,
+            'reference' => $transaction->reference,
+            'description' => $transaction->type->label().' — ArtVibeCamer',
+            'customer_name' => $transaction->payer_name,
+            'customer_email' => $transaction->payer_email,
+        ], fn (mixed $v): bool => $v !== null && $v !== '');
+
+        $reponse = $this->client()->post('/api/v1/card-payment/sessions', $charge);
+        $corps = $reponse->json() ?? [];
+        $widgetUrl = $corps['data']['widget_url'] ?? null;
+
+        if ($reponse->failed() || ($corps['success'] ?? false) !== true || blank($widgetUrl)) {
+            Log::warning('Elgiopay : echec de creation de session carte', [
+                'transaction' => $transaction->reference,
+                'statut_http' => $reponse->status(),
+                'message' => $corps['message'] ?? null,
+            ]);
+
+            return new PaymentIntent(
+                status: TransactionStatus::Failed,
+                failureReason: $this->messageErreur($corps),
+                raw: $this->nettoyer($corps),
+            );
+        }
+
+        return new PaymentIntent(
+            status: TransactionStatus::Processing,
+            redirectUrl: (string) $widgetUrl,
+            instructions: 'Finalisez le paiement par carte bancaire (Visa / Mastercard) sur la page sécurisée Elgiopay.',
             raw: $this->nettoyer($corps),
         );
     }
@@ -259,6 +323,198 @@ class ElgiopayGateway implements PaymentGateway
         ];
     }
 
+    /**
+     * Liste les portefeuilles actifs par pays et par devise (GET /api/v1/wallets).
+     *
+     * @return array<int, array{
+     *     country: ?string,
+     *     currency: string,
+     *     balance: int|float,
+     *     available_balance: int|float,
+     *     reserved_balance: int|float,
+     *     active: bool,
+     *     channels: array<int, string>
+     * }>|null
+     */
+    public function wallets(?string $devise = null): ?array
+    {
+        $parametres = $devise !== null ? ['currency' => $devise] : [];
+        $reponse = $this->client()->get('/api/v1/wallets', $parametres);
+
+        if ($reponse->failed()) {
+            Log::warning('Elgiopay : lecture des portefeuilles impossible', [
+                'statut_http' => $reponse->status(),
+            ]);
+
+            return null;
+        }
+
+        $liste = $reponse->json('data');
+
+        return is_array($liste) ? $liste : null;
+    }
+
+    /**
+     * Verifie qu'un numero de telephone peut recevoir un retrait avant de le
+     * declencher (POST /api/v1/validate-recipient).
+     *
+     * La specification attend uniquement les 9 chiffres locaux, sans indicatif.
+     *
+     * @return array{destination: string, name: ?string, status: string}|null
+     */
+    public function validateRecipient(string $telephone): ?array
+    {
+        $local = $this->numeroLocal($telephone);
+
+        if ($local === '') {
+            return null;
+        }
+
+        $reponse = $this->client()->post('/api/v1/validate-recipient', [
+            'recipient' => $local,
+        ]);
+
+        if ($reponse->failed() || ($reponse->json('success') ?? false) !== true) {
+            Log::warning('Elgiopay : validation du beneficiaire impossible', [
+                'statut_http' => $reponse->status(),
+            ]);
+
+            return null;
+        }
+
+        $donnees = $reponse->json('data');
+
+        if (! is_array($donnees)) {
+            return null;
+        }
+
+        return [
+            'destination' => (string) ($donnees['destination'] ?? $local),
+            'name' => isset($donnees['name']) ? (string) $donnees['name'] : null,
+            'status' => (string) ($donnees['status'] ?? 'UNKNOWN'),
+        ];
+    }
+
+    /**
+     * Liste paginee des retraits effectues depuis le solde Elgiopay
+     * (GET /api/v1/payouts).
+     *
+     * @return array{data: array<int, array<string, mixed>>, pagination: array<string, mixed>}|null
+     */
+    public function listPayouts(): ?array
+    {
+        $reponse = $this->client()->get('/api/v1/payouts');
+
+        if ($reponse->failed()) {
+            Log::warning('Elgiopay : lecture des retraits impossible', [
+                'statut_http' => $reponse->status(),
+            ]);
+
+            return null;
+        }
+
+        return [
+            'data' => is_array($reponse->json('data')) ? $reponse->json('data') : [],
+            'pagination' => is_array($reponse->json('pagination')) ? $reponse->json('pagination') : [],
+        ];
+    }
+
+    /**
+     * Statut courant d'un retrait (GET /api/v1/payouts/{payoutId}).
+     *
+     * @return array<string, mixed>|null
+     */
+    public function payoutStatus(string $payoutId): ?array
+    {
+        $reponse = $this->client()->get("/api/v1/payouts/{$payoutId}");
+
+        if ($reponse->failed()) {
+            return null;
+        }
+
+        $donnees = $reponse->json('data');
+
+        return is_array($donnees) ? $donnees : null;
+    }
+
+    /**
+     * Initie un retrait depuis le solde disponible (POST /api/v1/payouts).
+     *
+     * Supporte les canaux Mobile Money (MTN_CMR, ORANGE_CMR, plafonnes a
+     * 500 000 FCFA) et les virements bancaires (BANK_XAF).
+     *
+     * @param  array{
+     *     currency?: string,
+     *     recipient_phone?: ?string,
+     *     recipient_email?: ?string,
+     *     bank_account_number?: ?string,
+     *     bank_name?: ?string,
+     *     bank_code?: ?string,
+     *     description?: ?string,
+     *     reference?: ?string
+     * }  $options
+     * @return array{success: bool, data: ?array<string, mixed>, message: ?string}
+     */
+    public function createPayout(
+        int $montant,
+        string $canal,
+        string $nomBeneficiaire,
+        array $options = [],
+    ): array {
+        $canalNormalise = strtoupper(trim($canal));
+        $estMobileMoney = in_array($canalNormalise, ['MTN_CMR', 'ORANGE_CMR'], true);
+
+        if ($estMobileMoney && $montant > $this->plafondMobileMoney()) {
+            $limiteFormatee = number_format($this->plafondMobileMoney(), 0, ',', ' ');
+
+            return [
+                'success' => false,
+                'data' => null,
+                'message' => "Un retrait Mobile Money ne peut pas dépasser {$limiteFormatee} FCFA.",
+            ];
+        }
+
+        $charge = array_filter([
+            'amount' => $montant,
+            'currency' => $options['currency'] ?? 'XAF',
+            'channel_code' => $canalNormalise,
+            'recipient_name' => $nomBeneficiaire,
+            'recipient_phone' => isset($options['recipient_phone']) && filled($options['recipient_phone'])
+                ? $this->msisdn($options['recipient_phone'])
+                : null,
+            'recipient_email' => $options['recipient_email'] ?? null,
+            'bank_account_number' => $options['bank_account_number'] ?? null,
+            'bank_name' => $options['bank_name'] ?? null,
+            'bank_code' => $options['bank_code'] ?? null,
+            'description' => $options['description'] ?? 'Retrait ArtVibeCamer',
+            'reference' => $options['reference'] ?? null,
+        ], fn (mixed $v): bool => $v !== null && $v !== '');
+
+        $reponse = $this->client()->post('/api/v1/payouts', $charge);
+        $corps = $reponse->json() ?? [];
+
+        if ($reponse->failed() || ($corps['success'] ?? false) !== true) {
+            Log::warning('Elgiopay : echec du retrait', [
+                'canal' => $canalNormalise,
+                'montant' => $montant,
+                'statut_http' => $reponse->status(),
+                'message' => $corps['message'] ?? null,
+            ]);
+
+            return [
+                'success' => false,
+                'data' => null,
+                'message' => $this->messageErreur($corps),
+            ];
+        }
+
+        return [
+            'success' => true,
+            'data' => is_array($corps['data'] ?? null) ? $corps['data'] : null,
+            'message' => null,
+        ];
+    }
+
     // --- Notifications -----------------------------------------------------
 
     /**
@@ -276,7 +532,7 @@ class ElgiopayGateway implements PaymentGateway
         return new WebhookEvent(
             signatureValid: $this->signatureValide($request),
             eventId: $charge['id'] ?? $request->header('X-Elgiopay-Event-Id'),
-            transactionReference: $donnees['metadata']['reference'] ?? null,
+            transactionReference: $donnees['metadata']['reference'] ?? $donnees['reference'] ?? null,
             providerReference: $donnees['transaction_id'] ?? null,
             status: $this->statutPourEvenement($evenement, $donnees),
             payload: $this->nettoyer($charge),
@@ -361,9 +617,11 @@ class ElgiopayGateway implements PaymentGateway
         return new PaymentStatus(
             status: $this->versStatut((string) ($donnees['status'] ?? '')),
             providerReference: $donnees['transaction_id'] ?? null,
-            method: match ($methode) {
-                'mtn_mobile_money' => PaymentMethod::MtnMomo,
-                'orange_money' => PaymentMethod::OrangeMoney,
+            // Reconnait les codes canaux OpenAPI 3.1.0 (MTN_CMR, ORANGE_CMR)
+            // ainsi que les libelles historiques pour une transition sans casse.
+            method: match (strtolower((string) $methode)) {
+                'mtn_cmr', 'mtn_mobile_money' => PaymentMethod::MtnMomo,
+                'orange_cmr', 'orange_money' => PaymentMethod::OrangeMoney,
                 'card' => PaymentMethod::Card,
                 default => null,
             },
@@ -482,22 +740,30 @@ class ElgiopayGateway implements PaymentGateway
         return 'Le paiement n\'a pas abouti chez l\'opérateur. Relancez-le dans un instant.';
     }
 
-    private function methodePourOperateur(?string $telephone): ?string
+    /**
+     * Retourne le code canal OpenAPI 3.1.0 correspondant a l'operateur du numero.
+     */
+    private function canalPourOperateur(?string $telephone): ?string
     {
         if ($telephone === null) {
             return null;
         }
 
         return match (PaymentMethod::fromCameroonPhone($telephone)) {
-            PaymentMethod::MtnMomo => 'mtn_mobile_money',
-            PaymentMethod::OrangeMoney => 'orange_money',
+            PaymentMethod::MtnMomo => 'MTN_CMR',
+            PaymentMethod::OrangeMoney => 'ORANGE_CMR',
             default => null,
         };
     }
 
-    private function consignes(string $methode): string
+    private function plafondMobileMoney(): int
     {
-        $operateur = $methode === 'orange_money' ? 'Orange Money' : 'MTN Mobile Money';
+        return (int) ($this->config['mobile_money_max_amount'] ?? self::PLAFOND_MOBILE_MONEY_DEFAUT);
+    }
+
+    private function consignes(string $canal): string
+    {
+        $operateur = $canal === 'ORANGE_CMR' ? 'Orange Money' : 'MTN Mobile Money';
 
         return "Une demande de paiement {$operateur} vient d'être envoyée sur votre téléphone. "
             .'Saisissez votre code secret pour la valider.';
@@ -540,12 +806,21 @@ class ElgiopayGateway implements PaymentGateway
         );
     }
 
-    /** Elgiopay attend un numero au format international. */
+    /** Elgiopay attend un numero au format international E.164 (+237...). */
     private function msisdn(?string $telephone): string
     {
         $chiffres = preg_replace('/\D/', '', (string) $telephone) ?? '';
+        $avecIndicatif = str_starts_with($chiffres, '237') ? $chiffres : '237'.$chiffres;
 
-        return str_starts_with($chiffres, '237') ? $chiffres : '237'.$chiffres;
+        return '+'.$avecIndicatif;
+    }
+
+    /** Chiffres locaux sans indicatif pays (requis par POST /validate-recipient). */
+    private function numeroLocal(?string $telephone): string
+    {
+        $chiffres = preg_replace('/\D/', '', (string) $telephone) ?? '';
+
+        return str_starts_with($chiffres, '237') ? substr($chiffres, 3) : $chiffres;
     }
 
     private function messageErreur(array $corps): string

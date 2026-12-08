@@ -6,7 +6,7 @@ session.** C'est ce fichier qui permet a quelqu'un d'autre de reprendre sans
 avoir a reconstituer le contexte.
 
 - **Echeance MVP** : 10 octobre 2026
-- **Derniere mise a jour** : 15 novembre 2026
+- **Derniere mise a jour** : 8 decembre 2026
 
 ---
 
@@ -775,6 +775,16 @@ Correctif d'affichage de la moderation des votes et amelioration de la navigatio
 - **Eager loading complet du candidat** : correction dans `VoteController::index` du `with(['candidate'])` afin d'inclure l'attribut `registration_type` requis par `CandidateResource`, et securisation null-safe (`?->`) dans `CandidateResource`. L'API `GET /api/v1/admin/votes` repond desormais avec code 200 et la totalite des votes enregistres.
 - **Enrichissement de la navigation publique** : reintegration dans `NavSite.tsx` des liens directs vers `Resultats` (`/resultats`) et `Billetterie` (`/billetterie`) aux cotes de `Candidats`, `S'inscrire` et `Organisation` pour une meilleure experience de navigation des visiteurs.
 - **Qualite et tests** : 72 tests PHPUnit au vert, TypeScript et ESLint a zero erreur.
+
+### Alignement Elgiopay OpenAPI 3.1.0, cartes bancaires et tresorerie (8 decembre 2026)
+
+Alignement integral du driver Elgiopay sur la specification OpenAPI 3.1.0 officielle et activation des paiements par carte bancaire et des outils de tresorerie :
+- **Codes canaux et format E.164** : envoi de `channel_code` (`MTN_CMR`, `ORANGE_CMR`) au lieu du champ historique `payment_method` sur `POST /api/v1/payments`, avec `customer_phone` au format `+237...`.
+- **Reconnaissance des retours operateur** : `versPaymentStatus()` mappe a la fois les nouveaux codes canaux (`MTN_CMR`, `ORANGE_CMR`) et les libelles historiques (`mtn_mobile_money`, `orange_money`, `card`).
+- **Authentification par defaut et plafond Mobile Money** : passage de `ELGIOPAY_AUTH_KEY` a `publique` (`pk_test_` / `pk_live_`) par defaut conformement a la spec, et garde-fou `MOBILE_MONEY_MAX_AMOUNT` a 500 000 FCFA sur les encaissements et retraits Mobile Money.
+- **Cartes bancaires (Visa / Mastercard via Stripe Elements + 3D Secure)** : support de `POST /api/v1/card-payment/sessions` dans `ElgiopayGateway`, ouverture du choix `mobile_money` / `card` sur les inscriptions, votes (sans numero camerounais obligatoire pour la diaspora) et billetterie cote API et formulaires Next.js.
+- **Tresorerie et retraits (`super_admin`)** : methodes `wallets()`, `validateRecipient()`, `listPayouts()`, `payoutStatus()` et `createPayout()` dans `ElgiopayGateway`, exposees via `Admin\TreasuryController` sous `/api/v1/admin/treasury/*` avec journalisation d'audit (`treasury.payout_created`) et restriction stricte `canAdministrate`.
+- **Qualite et tests** : 78 tests PHPUnit au vert (318 assertions), Pint PSR-12 vert, TypeScript et ESLint a zero erreur.
 
 ## Decisions prises, et pourquoi
 

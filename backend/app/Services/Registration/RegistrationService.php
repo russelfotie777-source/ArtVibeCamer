@@ -50,17 +50,18 @@ class RegistrationService
             $this->assertGroupAllowed($category, $members);
         }
 
-        // Le numero a debiter accompagne la demande mais n'appartient pas au
-        // dossier du candidat : on le sort avant la creation du modele.
+        // Le numero a debiter et le moyen de paiement accompagnent la demande
+        // mais n'appartiennent pas au dossier du candidat.
         $payerPhone = $data['payer_phone'] ?? null;
-        unset($data['payer_phone']);
+        $parCarte = ($data['payment_method'] ?? 'mobile_money') === 'card';
+        unset($data['payer_phone'], $data['payment_method']);
 
         // Le montant vient de la categorie et de la formule choisie, jamais
         // du client : un prix envoye par le navigateur serait manipulable.
         $montant = $category->feeFor($type);
 
         [$candidate, $transaction] = DB::transaction(function () use (
-            $category, $type, $data, $members, $request, $payerPhone, $montant
+            $category, $type, $data, $members, $request, $payerPhone, $parCarte, $montant
         ) {
             $candidate = Candidate::create([
                 ...$data,
@@ -83,9 +84,9 @@ class RegistrationService
                 'payer_name' => $candidate->display_name,
                 'payer_phone' => $payerPhone ?? $candidate->phone,
                 'payer_email' => $candidate->email,
-                'payment_method' => PaymentMethod::fromCameroonPhone(
-                    $payerPhone ?? $candidate->phone
-                ),
+                'payment_method' => $parCarte
+                    ? PaymentMethod::Card
+                    : PaymentMethod::fromCameroonPhone($payerPhone ?? $candidate->phone),
                 'idempotency_key' => $this->idempotencyKey($request, $candidate),
                 'ip_address' => $request->ip(),
                 'user_agent' => $request->userAgent(),

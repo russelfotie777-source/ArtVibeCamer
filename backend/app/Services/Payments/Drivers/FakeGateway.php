@@ -40,7 +40,7 @@ class FakeGateway implements PaymentGateway
     {
         $providerReference = 'FAKE-'.Str::upper(Str::random(12));
 
-        if ($this->shouldFail($transaction->payer_phone)) {
+        if ($transaction->payment_method !== PaymentMethod::Card && $this->shouldFail($transaction->payer_phone)) {
             return new PaymentIntent(
                 status: TransactionStatus::Failed,
                 providerReference: $providerReference,
@@ -59,14 +59,18 @@ class FakeGateway implements PaymentGateway
 
     public function verify(Transaction $transaction): PaymentStatus
     {
+        $parCarte = $transaction->payment_method === PaymentMethod::Card;
+
         return new PaymentStatus(
-            status: $this->shouldFail($transaction->payer_phone)
+            status: ! $parCarte && $this->shouldFail($transaction->payer_phone)
                 ? TransactionStatus::Failed
                 : TransactionStatus::Succeeded,
             providerReference: $transaction->provider_reference,
-            method: $transaction->payer_phone
-                ? PaymentMethod::fromCameroonPhone($transaction->payer_phone)
-                : null,
+            method: $parCarte
+                ? PaymentMethod::Card
+                : ($transaction->payer_phone
+                    ? PaymentMethod::fromCameroonPhone($transaction->payer_phone)
+                    : null),
             payerPhone: $transaction->payer_phone,
             amount: $transaction->amount,
             raw: ['simulated' => true],

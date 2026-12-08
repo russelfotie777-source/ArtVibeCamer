@@ -61,4 +61,3 @@ class VoteFulfilment implements Fulfilment
         $vote->update(['status' => VoteStatus::Failed]);
     }
 }
-

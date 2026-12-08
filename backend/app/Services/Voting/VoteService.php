@@ -66,6 +66,9 @@ class VoteService
         [$vote, $transaction] = DB::transaction(function () use (
             $candidate, $category, $data, $request, $quantity, $unitPrice, $total
         ) {
+            $parCarte = ($data['payment_method'] ?? 'mobile_money') === 'card';
+            $voterPhone = $data['voter_phone'] ?? null;
+
             $vote = Vote::create([
                 'reference' => Vote::generateReference(),
                 'candidate_id' => $candidate->id,
@@ -74,7 +77,7 @@ class VoteService
                 'unit_price' => $unitPrice,
                 'total_amount' => $total,
                 'voter_name' => $data['voter_name'] ?? null,
-                'voter_phone' => $data['voter_phone'],
+                'voter_phone' => $voterPhone,
                 'voter_email' => $data['voter_email'] ?? null,
                 'status' => VoteStatus::Pending,
                 'ip_address' => $request->ip(),
@@ -90,9 +93,11 @@ class VoteService
                 'amount' => $total,
                 'currency' => config('payments.currency'),
                 'payer_name' => $data['voter_name'] ?? null,
-                'payer_phone' => $data['voter_phone'],
+                'payer_phone' => $voterPhone,
                 'payer_email' => $data['voter_email'] ?? null,
-                'payment_method' => PaymentMethod::fromCameroonPhone($data['voter_phone']),
+                'payment_method' => $parCarte
+                    ? PaymentMethod::Card
+                    : ($voterPhone !== null ? PaymentMethod::fromCameroonPhone($voterPhone) : null),
                 'ip_address' => $request->ip(),
                 'user_agent' => $request->userAgent(),
             ]);
@@ -161,4 +166,3 @@ class VoteService
         }
     }
 }
-

@@ -123,11 +123,16 @@ class ElgiopayDiagnostic extends Command
             );
         }
 
-        if ($mode === 'publique') {
+        if ($mode === 'publique' && ! str_starts_with($cle, 'pk_')) {
             $this->components->warn(
-                'Les appels partent avec la clé publique (ELGIOPAY_AUTH_KEY=publique), contournement du 401 de leur bac à sable.'
+                'ELGIOPAY_PUBLIC_KEY ne contient pas une clé publique (pk_test_… ou pk_live_…).'
             );
-            $this->line('  A rebasculer sur `secrete` des qu\'Elgiopay accepte la clé secrète.');
+        }
+
+        if ($mode === 'secrete') {
+            $this->components->warn(
+                'Mode clé secrète activé (ELGIOPAY_AUTH_KEY=secrete). La documentation OpenAPI 3.1.0 recommande la clé publique (pk_…).'
+            );
             $this->newLine();
         }
 

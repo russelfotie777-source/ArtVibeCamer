@@ -31,7 +31,11 @@ class RegistrationController extends Controller
         $result = $this->registrations->register(
             $category,
             $request->type(),
-            [...$data, 'payer_phone' => $request->input('payer_phone')],
+            [
+                ...$data,
+                'payer_phone' => $request->input('payer_phone'),
+                'payment_method' => $request->input('payment_method'),
+            ],
             $request->members(),
             $request,
         );

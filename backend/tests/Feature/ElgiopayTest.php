@@ -4,13 +4,16 @@ namespace Tests\Feature;
 
 use App\Enums\PaymentMethod;
 use App\Enums\TransactionStatus;
+use App\Enums\UserRole;
 use App\Enums\VoteStatus;
+use App\Models\ActivityLog;
 use App\Models\PaymentWebhook;
 use App\Models\Transaction;
 use App\Models\Vote;
 use App\Services\Payments\Drivers\ElgiopayGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 /**
@@ -37,7 +40,7 @@ class ElgiopayTest extends TestCase
             'payments.drivers.elgiopay.public_key' => 'pk_test_exemple',
             // Fixe explicitement : sans cela, la suite suivrait le reglage du
             // poste et changerait de resultat d'une machine a l'autre.
-            'payments.drivers.elgiopay.auth_key' => 'secrete',
+            'payments.drivers.elgiopay.auth_key' => 'publique',
             'payments.drivers.elgiopay.webhook_secret' => self::SECRET,
         ]);
     }
@@ -109,7 +112,7 @@ class ElgiopayTest extends TestCase
             'type' => 'CHARGE',
             'status' => 'completed',
             'amount' => ['total' => 1000, 'currency' => 'XAF', 'fees' => 30, 'net_amount' => 970],
-            'payment' => ['method' => 'mtn_mobile_money'],
+            'payment' => ['method' => 'MTN_CMR'],
             'customer' => ['phone' => '+237677000000'],
             'metadata' => [],
         ];
@@ -126,12 +129,12 @@ class ElgiopayTest extends TestCase
             $corps = $requete->data();
 
             return str_ends_with($requete->url(), '/api/v1/payments')
-                && $requete->hasHeader('Authorization', 'Bearer sk_test_exemple')
+                && $requete->hasHeader('Authorization', 'Bearer pk_test_exemple')
                 && $corps['amount'] === $transaction->amount
                 && $corps['currency'] === 'XAF'
-                // 677 est un prefixe MTN.
-                && $corps['payment_method'] === 'mtn_mobile_money'
-                && $corps['customer_phone'] === '237677000000'
+                // 677 est un prefixe MTN -> code canal OpenAPI 3.1.0 MTN_CMR.
+                && $corps['channel_code'] === 'MTN_CMR'
+                && $corps['customer_phone'] === '+237677000000'
                 // Notre reference voyage aussi dans metadata, pour pouvoir
                 // retrouver la transaction sans l'identifiant Elgiopay.
                 && $corps['metadata']['reference'] === $transaction->reference;
@@ -143,18 +146,11 @@ class ElgiopayTest extends TestCase
     }
 
     /**
-     * Leur bac a sable refuse la cle secrete en 401 et accepte la publique.
-     * Ce reglage est donc ce qui decide, aujourd'hui, qu'un paiement aboutit
-     * ou non : il merite d'etre tenu par un test et pas seulement par un
-     * commentaire.
+     * La specification OpenAPI 3.1.0 authentifie les appels Bearer via la cle
+     * publique (`pk_test_` / `pk_live_`).
      */
-    public function test_la_cle_publique_authentifie_quand_la_configuration_le_demande(): void
+    public function test_la_cle_publique_authentifie_par_defaut(): void
     {
-        config([
-            'payments.drivers.elgiopay.public_key' => 'pk_test_exemple',
-            'payments.drivers.elgiopay.auth_key' => 'publique',
-        ]);
-
         $this->collecteAcceptee();
         $this->acheterDesVotes();
 
@@ -163,9 +159,14 @@ class ElgiopayTest extends TestCase
         );
     }
 
-    /** Par defaut, c'est la cle secrete qui part : le reglage reste explicite. */
-    public function test_la_cle_secrete_authentifie_par_defaut(): void
+    /** Le mode cle secrete reste disponible quand la configuration le demande. */
+    public function test_la_cle_secrete_authentifie_quand_la_configuration_le_demande(): void
     {
+        config([
+            'payments.drivers.elgiopay.secret_key' => 'sk_test_exemple',
+            'payments.drivers.elgiopay.auth_key' => 'secrete',
+        ]);
+
         $this->collecteAcceptee();
         $this->acheterDesVotes();
 
@@ -176,8 +177,8 @@ class ElgiopayTest extends TestCase
 
     /**
      * Orange represente la moitie des payeurs. Les deux reseaux ne portent pas
-     * le meme nom chez Elgiopay, et une collecte adressee au mauvais reseau
-     * echoue chez l'operateur, bien apres notre reponse au candidat.
+     * le meme code canal chez Elgiopay, et une collecte adressee au mauvais
+     * reseau echoue chez l'operateur, bien apres notre reponse au candidat.
      */
     public function test_un_numero_orange_part_sur_le_reseau_orange(): void
     {
@@ -188,16 +189,17 @@ class ElgiopayTest extends TestCase
             $corps = $requete->data();
 
             return str_ends_with($requete->url(), '/api/v1/payments')
-                // 699 est un prefixe Orange.
-                && $corps['payment_method'] === 'orange_money'
-                && $corps['customer_phone'] === '237699000000';
+                // 699 est un prefixe Orange -> code canal OpenAPI 3.1.0 ORANGE_CMR.
+                && $corps['channel_code'] === 'ORANGE_CMR'
+                && $corps['customer_phone'] === '+237699000000';
         });
     }
 
     /**
      * Le chemin de retour compte autant que l'aller : c'est l'operateur
      * enregistre sur la transaction qui alimente la reconciliation et les
-     * recettes par reseau.
+     * recettes par reseau. Les deux formats (ORANGE_CMR et orange_money)
+     * doivent etre reconnus.
      */
     public function test_une_notification_orange_enregistre_le_bon_operateur(): void
     {
@@ -206,7 +208,7 @@ class ElgiopayTest extends TestCase
 
         $this->notifier([
             ...$this->paiementReussi(),
-            'payment' => ['method' => 'orange_money'],
+            'payment' => ['method' => 'ORANGE_CMR'],
             'customer' => ['phone' => '+237699000000'],
         ])->assertOk();
 
@@ -214,6 +216,26 @@ class ElgiopayTest extends TestCase
 
         $this->assertSame(TransactionStatus::Succeeded, $fraiche->status);
         $this->assertSame(PaymentMethod::OrangeMoney, $fraiche->payment_method);
+    }
+
+    public function test_le_plafond_mobile_money_de_500000_est_respecte(): void
+    {
+        Http::fake();
+
+        $category = $this->makeCategory(['vote_price' => 1000]);
+        $candidate = $this->makeCandidate($category);
+
+        // 600 voix * 1000 FCFA = 600 000 FCFA > plafond Mobile Money (500 000 FCFA).
+        $this->postJson("/api/v1/candidates/{$candidate->slug}/votes", [
+            'quantity' => 600,
+            'voter_phone' => '677000000',
+        ])->assertCreated();
+
+        Http::assertNothingSent();
+
+        $transaction = Transaction::firstOrFail();
+        $this->assertSame(TransactionStatus::Failed, $transaction->status);
+        $this->assertStringContainsString('500 000 FCFA', (string) $transaction->failure_reason);
     }
 
     public function test_un_refus_de_la_passerelle_fait_echouer_le_paiement(): void
@@ -435,5 +457,185 @@ class ElgiopayTest extends TestCase
                 config('payments.drivers.elgiopay')
             ))->balance('XAF'),
         );
+    }
+
+    // --- Paiement par carte bancaire (widget Stripe / 3DS) -----------------
+
+    public function test_un_vote_par_carte_cree_une_session_widget_et_credite_apres_webhook(): void
+    {
+        Http::fake([
+            '*/api/v1/card-payment/sessions' => Http::response([
+                'success' => true,
+                'data' => [
+                    'widget_url' => 'https://api.elgiopay.com/api/v1/widget/card-payment/session?token=tok_123',
+                    'expires_at' => '2026-12-08T10:30:00+00:00',
+                ],
+            ], 201),
+        ]);
+
+        $category = $this->makeCategory();
+        $candidate = $this->makeCandidate($category);
+
+        // Un membre de la diaspora vote par carte sans numero camerounais.
+        $reponse = $this->postJson("/api/v1/candidates/{$candidate->slug}/votes", [
+            'quantity' => 20,
+            'payment_method' => 'card',
+            'voter_name' => 'Marie Tchana',
+            'voter_email' => 'marie@example.com',
+        ])->assertCreated();
+
+        $reponse->assertJsonPath(
+            'payment.redirect_url',
+            'https://api.elgiopay.com/api/v1/widget/card-payment/session?token=tok_123',
+        );
+
+        $transaction = Transaction::firstOrFail();
+        $this->assertSame(PaymentMethod::Card, $transaction->payment_method);
+
+        Http::assertSent(function ($requete) use ($transaction) {
+            $corps = $requete->data();
+
+            return str_ends_with($requete->url(), '/api/v1/card-payment/sessions')
+                && $corps['amount'] === $transaction->amount
+                && $corps['currency'] === 'XAF'
+                && $corps['reference'] === $transaction->reference
+                && $corps['customer_name'] === 'Marie Tchana'
+                && $corps['customer_email'] === 'marie@example.com';
+        });
+
+        // Confirmation via webhook portant la reference au premier niveau.
+        $this->notifier([
+            'transaction_id' => 'CARD_ABCDEF123456',
+            'status' => 'completed',
+            'reference' => $transaction->reference,
+            'amount' => ['total' => 2000, 'currency' => 'XAF', 'fees' => 50, 'net_amount' => 1950],
+            'payment' => ['method' => 'card'],
+        ], identifiant: 'evt_card_1')->assertOk();
+
+        $fraiche = $transaction->fresh();
+        $this->assertSame(TransactionStatus::Succeeded, $fraiche->status);
+        $this->assertSame(PaymentMethod::Card, $fraiche->payment_method);
+        $this->assertSame(20, $candidate->fresh()->votes_count);
+    }
+
+    // --- Tresorerie, validation beneficiaire et retraits (super_admin) -----
+
+    public function test_la_tresorerie_est_reservee_au_super_administrateur(): void
+    {
+        Http::fake([
+            '*/api/v1/balance*' => Http::response([
+                'balance' => 129500,
+                'currency' => 'XAF',
+                'available_balance' => 124500,
+                'reserved_balance' => 5000,
+            ]),
+            '*/api/v1/wallets*' => Http::response([
+                'success' => true,
+                'data' => [
+                    [
+                        'country' => 'CMR',
+                        'currency' => 'XAF',
+                        'balance' => 129500,
+                        'available_balance' => 124500,
+                        'reserved_balance' => 5000,
+                        'active' => true,
+                        'channels' => ['MTN_CMR', 'ORANGE_CMR'],
+                    ],
+                ],
+            ]),
+        ]);
+
+        // Un admin standard ne doit pas pouvoir acceder aux retraits ni aux soldes.
+        Sanctum::actingAs($this->makeUser(UserRole::Admin));
+        $this->getJson('/api/v1/admin/treasury/wallets')->assertForbidden();
+
+        // Le super administrateur y accede.
+        Sanctum::actingAs($this->makeUser(UserRole::SuperAdmin));
+        $this->getJson('/api/v1/admin/treasury/wallets')
+            ->assertOk()
+            ->assertJsonPath('balance.available', 124500)
+            ->assertJsonPath('wallets.0.country', 'CMR');
+    }
+
+    public function test_la_validation_d_un_beneficiaire_envoie_le_numero_local_sans_indicatif(): void
+    {
+        Http::fake([
+            '*/api/v1/validate-recipient' => Http::response([
+                'success' => true,
+                'data' => [
+                    'destination' => '237677112233',
+                    'name' => 'Jane Doe',
+                    'status' => 'VERIFIED',
+                ],
+            ]),
+        ]);
+
+        Sanctum::actingAs($this->makeUser(UserRole::SuperAdmin));
+
+        $this->postJson('/api/v1/admin/treasury/validate-recipient', [
+            'recipient' => '+237 677 11 22 33',
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.name', 'Jane Doe')
+            ->assertJsonPath('data.status', 'VERIFIED');
+
+        Http::assertSent(fn ($requete) => str_ends_with($requete->url(), '/api/v1/validate-recipient')
+            && $requete->data()['recipient'] === '677112233');
+    }
+
+    public function test_un_retrait_mobile_money_est_initie_et_journalise(): void
+    {
+        Http::fake([
+            '*/api/v1/payouts' => Http::response([
+                'success' => true,
+                'data' => [
+                    'payout_id' => 'PO_123456',
+                    'status' => 'processing',
+                    'amount' => ['total' => 25000, 'currency' => 'XAF', 'fees' => 500, 'total_debited' => 25500],
+                    'payout_method' => 'MTN_CMR',
+                ],
+            ]),
+        ]);
+
+        Sanctum::actingAs($this->makeUser(UserRole::SuperAdmin));
+
+        $this->postJson('/api/v1/admin/treasury/payouts', [
+            'amount' => 25000,
+            'channel_code' => 'MTN_CMR',
+            'recipient_name' => 'Organisation ArtVibe',
+            'recipient_phone' => '677112233',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.payout_id', 'PO_123456');
+
+        Http::assertSent(function ($requete) {
+            $corps = $requete->data();
+
+            return str_ends_with($requete->url(), '/api/v1/payouts')
+                && $corps['amount'] === 25000
+                && $corps['channel_code'] === 'MTN_CMR'
+                && $corps['recipient_phone'] === '+237677112233'
+                && $corps['recipient_name'] === 'Organisation ArtVibe';
+        });
+
+        $this->assertTrue(
+            ActivityLog::where('action', 'treasury.payout_created')->exists()
+        );
+    }
+
+    public function test_un_retrait_mobile_money_au_dessus_du_plafond_est_refuse(): void
+    {
+        Http::fake();
+
+        Sanctum::actingAs($this->makeUser(UserRole::SuperAdmin));
+
+        $this->postJson('/api/v1/admin/treasury/payouts', [
+            'amount' => 600000,
+            'channel_code' => 'MTN_CMR',
+            'recipient_name' => 'Organisation ArtVibe',
+            'recipient_phone' => '677112233',
+        ])->assertStatus(422);
+
+        Http::assertNothingSent();
     }
 }
