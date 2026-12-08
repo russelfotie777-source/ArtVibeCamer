@@ -49,6 +49,9 @@ export function FormulaireInscription({
   });
 
   const [formule, setFormule] = useState<TypeInscription>("solo");
+  const [modePaiement, setModePaiement] = useState<"mobile_money" | "card">(
+    "mobile_money",
+  );
   const [membres, setMembres] = useState<Membre[]>(
     Array.from({ length: MEMBRES_PAR_DEFAUT }, () => ({ nom: "", photo: null })),
   );
@@ -607,22 +610,64 @@ export function FormulaireInscription({
 
         <Groupe
           titre="Paiement des frais"
-          description="Le numéro qui sera débité. La demande de paiement arrive dessus juste après l’envoi du formulaire."
+          description={
+            modePaiement === "card"
+              ? "Vous serez redirigé vers la page sécurisée Elgiopay (Visa / Mastercard) après l’envoi du formulaire."
+              : "Le numéro qui sera débité. La demande de paiement arrive dessus juste après l’envoi du formulaire."
+          }
         >
-          <Champ
-            etiquette="Numéro Mobile Money"
-            pour="payer_phone"
-            erreur={err("payer_phone")}
-            aide="Laissez vide pour utiliser votre numéro de téléphone."
-          >
-            <Saisie
-              id="payer_phone"
-              name="payer_phone"
-              type="tel"
-              inputMode="tel"
+          <input type="hidden" name="payment_method" value={modePaiement} />
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            {(
+              [
+                {
+                  valeur: "mobile_money" as const,
+                  titre: "Mobile Money",
+                  detail: "MTN MoMo ou Orange Money",
+                },
+                {
+                  valeur: "card" as const,
+                  titre: "Carte bancaire",
+                  detail: "Visa / Mastercard (3D Secure)",
+                },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.valeur}
+                type="button"
+                onClick={() => setModePaiement(option.valeur)}
+                aria-pressed={modePaiement === option.valeur}
+                className={`appui rounded-controle border px-4 py-3 text-left transition-colors ${
+                  modePaiement === option.valeur
+                    ? "border-accent bg-accent/10 text-fort"
+                    : "border-bordure-forte text-fort hover:border-fort hover:bg-appui"
+                }`}
+              >
+                <span className="block text-sm font-semibold">{option.titre}</span>
+                <span className="mt-0.5 block text-xs text-discret">
+                  {option.detail}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {modePaiement === "mobile_money" ? (
+            <Champ
+              etiquette="Numéro Mobile Money"
+              pour="payer_phone"
               erreur={err("payer_phone")}
-            />
-          </Champ>
+              aide="Laissez vide pour utiliser votre numéro de téléphone."
+            >
+              <Saisie
+                id="payer_phone"
+                name="payer_phone"
+                type="tel"
+                inputMode="tel"
+                erreur={err("payer_phone")}
+              />
+            </Champ>
+          ) : null}
 
           <div>
             <label className="flex cursor-pointer items-start gap-2 text-sm text-fort">

@@ -25,12 +25,17 @@ export function FormulaireBilletterie({ types }: { types: TypeBillet[] }) {
     return initiales;
   });
 
+  const [modePaiement, setModePaiement] = useState<"mobile_money" | "card">(
+    "mobile_money",
+  );
   const [nom, setNom] = useState("");
   const [telephone, setTelephone] = useState("");
   const [email, setEmail] = useState("");
   const [envoi, setEnvoi] = useState(false);
   const [erreurs, setErreurs] = useState<Erreurs>({});
   const [message, setMessage] = useState<string | null>(null);
+
+  const parCarte = modePaiement === "card";
 
   // Mise a jour de la quantite pour un type donnee.
   function changerQuantite(typeId: number, nouvelleQuantite: number, max: number) {
@@ -77,6 +82,7 @@ export function FormulaireBilletterie({ types }: { types: TypeBillet[] }) {
         },
         body: JSON.stringify({
           items,
+          payment_method: modePaiement,
           buyer_name: nom,
           buyer_phone: telephone,
           buyer_email: email.trim() || null,
@@ -251,8 +257,42 @@ export function FormulaireBilletterie({ types }: { types: TypeBillet[] }) {
       {/* Coordonnees de l'acheteur */}
       <fieldset className="grid gap-4">
         <legend className="text-lg font-semibold text-fort">
-          2. Vos coordonnées
+          2. Vos coordonnées &amp; paiement
         </legend>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          {(
+            [
+              {
+                valeur: "mobile_money" as const,
+                titre: "Mobile Money",
+                detail: "MTN MoMo ou Orange Money",
+              },
+              {
+                valeur: "card" as const,
+                titre: "Carte bancaire",
+                detail: "Visa / Mastercard (3D Secure)",
+              },
+            ] as const
+          ).map((option) => (
+            <button
+              key={option.valeur}
+              type="button"
+              onClick={() => setModePaiement(option.valeur)}
+              aria-pressed={modePaiement === option.valeur}
+              className={`appui rounded-controle border px-4 py-3 text-left transition-colors ${
+                modePaiement === option.valeur
+                  ? "border-accent bg-accent/10 text-fort"
+                  : "border-bordure-forte text-fort hover:border-fort hover:bg-appui"
+              }`}
+            >
+              <span className="block text-sm font-semibold">{option.titre}</span>
+              <span className="mt-0.5 block text-xs text-discret">
+                {option.detail}
+              </span>
+            </button>
+          ))}
+        </div>
 
         <Champ
           etiquette="Nom et prénom de l’acheteur"
@@ -266,7 +306,7 @@ export function FormulaireBilletterie({ types }: { types: TypeBillet[] }) {
             name="buyer_name"
             autoComplete="name"
             required
-            placeholder="Ex : Samuel Eto'o"
+            placeholder="Ex : Samuel Eto’o"
             value={nom}
             onChange={(e) => setNom(e.target.value)}
             erreur={erreurs.buyer_name?.[0]}
@@ -274,10 +314,18 @@ export function FormulaireBilletterie({ types }: { types: TypeBillet[] }) {
         </Champ>
 
         <Champ
-          etiquette="Numéro Mobile Money"
+          etiquette={
+            parCarte
+              ? "Numéro de téléphone de contact"
+              : "Numéro Mobile Money"
+          }
           pour="buyer_phone"
           erreur={erreurs.buyer_phone?.[0]}
-          aide="MTN ou Orange. La demande de débit sécurisé arrivera sur ce numéro."
+          aide={
+            parCarte
+              ? "Numéro local ou international pour joindre le porteur des billets."
+              : "MTN ou Orange. La demande de débit sécurisé arrivera sur ce numéro."
+          }
           obligatoire
         >
           <Saisie
@@ -286,7 +334,7 @@ export function FormulaireBilletterie({ types }: { types: TypeBillet[] }) {
             type="tel"
             inputMode="tel"
             autoComplete="tel"
-            placeholder="671 23 45 67"
+            placeholder={parCarte ? "+33 6 12 34 56 78" : "671 23 45 67"}
             required
             value={telephone}
             onChange={(e) => setTelephone(e.target.value)}
@@ -334,8 +382,9 @@ export function FormulaireBilletterie({ types }: { types: TypeBillet[] }) {
         </div>
 
         <p className="mt-4 border-t border-bordure pt-4 text-xs text-discret">
-          Le débit intervient uniquement après confirmation du code secret sur votre téléphone.
-          Vos billets électroniques sont délivrés immédiatement après validation.
+          {parCarte
+            ? "Vous serez redirigé vers la page sécurisée Elgiopay (Visa / Mastercard) pour finaliser le règlement. Vos e-billets seront immédiatement accessibles."
+            : "Le débit intervient uniquement après confirmation du code secret sur votre téléphone. Vos billets électroniques sont délivrés immédiatement après validation."}
         </p>
       </div>
 

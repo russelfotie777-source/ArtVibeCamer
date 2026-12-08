@@ -28,12 +28,17 @@ export function FormulaireVote({ candidat }: { candidat: Candidat }) {
   const prix = candidat.category?.vote_price ?? 0;
 
   const [quantite, setQuantite] = useState(1);
+  const [modePaiement, setModePaiement] = useState<"mobile_money" | "card">(
+    "mobile_money",
+  );
   const [telephone, setTelephone] = useState("");
   const [nom, setNom] = useState("");
+  const [email, setEmail] = useState("");
   const [envoi, setEnvoi] = useState(false);
   const [erreurs, setErreurs] = useState<Erreurs>({});
   const [message, setMessage] = useState<string | null>(null);
 
+  const parCarte = modePaiement === "card";
   const total = prix * (Number.isFinite(quantite) ? Math.max(quantite, 0) : 0);
 
   async function envoyer(evenement: React.FormEvent) {
@@ -59,8 +64,10 @@ export function FormulaireVote({ candidat }: { candidat: Candidat }) {
            */
           body: JSON.stringify({
             quantity: quantite,
-            voter_phone: telephone,
-            voter_name: nom || null,
+            payment_method: modePaiement,
+            voter_phone: parCarte ? telephone.trim() || null : telephone,
+            voter_name: nom.trim() || null,
+            voter_email: email.trim() || null,
           }),
         },
       );
@@ -180,42 +187,106 @@ export function FormulaireVote({ candidat }: { candidat: Candidat }) {
         </Champ>
       </fieldset>
 
-      <Champ
-        etiquette="Votre numéro Mobile Money"
-        pour="voter_phone"
-        erreur={erreurs.voter_phone?.[0]}
-        aide="MTN ou Orange. La demande de paiement arrivera sur ce numéro."
-        obligatoire
-      >
-        <Saisie
-          id="voter_phone"
-          name="voter_phone"
-          type="tel"
-          inputMode="tel"
-          autoComplete="tel"
-          placeholder="671 23 45 67"
-          required
-          value={telephone}
-          onChange={(e) => setTelephone(e.target.value)}
+      <fieldset className="grid gap-3">
+        <legend className="text-sm font-semibold text-fort">
+          Moyen de paiement
+        </legend>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          {(
+            [
+              {
+                valeur: "mobile_money" as const,
+                titre: "Mobile Money",
+                detail: "MTN MoMo ou Orange Money",
+              },
+              {
+                valeur: "card" as const,
+                titre: "Carte bancaire",
+                detail: "Visa / Mastercard (Diaspora)",
+              },
+            ] as const
+          ).map((option) => (
+            <button
+              key={option.valeur}
+              type="button"
+              onClick={() => setModePaiement(option.valeur)}
+              aria-pressed={modePaiement === option.valeur}
+              className={`appui rounded-controle border px-4 py-3 text-left transition-colors ${
+                modePaiement === option.valeur
+                  ? "border-accent bg-accent/10 text-fort"
+                  : "border-bordure-forte text-fort hover:border-fort hover:bg-appui"
+              }`}
+            >
+              <span className="block text-sm font-semibold">{option.titre}</span>
+              <span className="mt-0.5 block text-xs text-discret">
+                {option.detail}
+              </span>
+            </button>
+          ))}
+        </div>
+      </fieldset>
+
+      {!parCarte ? (
+        <Champ
+          etiquette="Votre numéro Mobile Money"
+          pour="voter_phone"
           erreur={erreurs.voter_phone?.[0]}
-        />
-      </Champ>
+          aide="MTN ou Orange. La demande de paiement arrivera sur ce numéro."
+          obligatoire
+        >
+          <Saisie
+            id="voter_phone"
+            name="voter_phone"
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel"
+            placeholder="671 23 45 67"
+            required
+            value={telephone}
+            onChange={(e) => setTelephone(e.target.value)}
+            erreur={erreurs.voter_phone?.[0]}
+          />
+        </Champ>
+      ) : null}
 
       <Champ
-        etiquette="Votre nom"
+        etiquette={parCarte ? "Nom du titulaire de la carte" : "Votre nom"}
         pour="voter_name"
         erreur={erreurs.voter_name?.[0]}
         aide="Il n’est jamais affiché publiquement."
+        obligatoire={parCarte}
       >
         <Saisie
           id="voter_name"
           name="voter_name"
           autoComplete="name"
+          required={parCarte}
           value={nom}
           onChange={(e) => setNom(e.target.value)}
           erreur={erreurs.voter_name?.[0]}
         />
       </Champ>
+
+      {parCarte ? (
+        <Champ
+          etiquette="Adresse email"
+          pour="voter_email"
+          erreur={erreurs.voter_email?.[0]}
+          aide="Facultatif. Utile pour recevoir votre reçu de paiement."
+        >
+          <Saisie
+            id="voter_email"
+            name="voter_email"
+            type="email"
+            autoComplete="email"
+            placeholder="nom@exemple.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            erreur={erreurs.voter_email?.[0]}
+          />
+        </Champ>
+      ) : null}
 
       <div className="rounded-region border border-bordure bg-appui px-4 py-3">
         <div className="flex items-baseline justify-between gap-4">
@@ -223,8 +294,9 @@ export function FormulaireVote({ candidat }: { candidat: Candidat }) {
           <span className="montant text-2xl">{fcfa(total)}</span>
         </div>
         <p className="mt-1 text-sm text-discret">
-          Les voix comptent une fois le paiement validé sur votre téléphone.
-          Rien n’est débité avant.
+          {parCarte
+            ? "Vous serez redirigé vers la page sécurisée 3D Secure Elgiopay pour régler par Visa ou Mastercard."
+            : "Les voix comptent une fois le paiement validé sur votre téléphone. Rien n’est débité avant."}
         </p>
       </div>
 
