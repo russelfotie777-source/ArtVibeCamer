@@ -6,7 +6,7 @@ session.** C'est ce fichier qui permet a quelqu'un d'autre de reprendre sans
 avoir a reconstituer le contexte.
 
 - **Echeance MVP** : 10 octobre 2026
-- **Derniere mise a jour** : 15 novembre 2026
+- **Derniere mise a jour** : 13 decembre 2026
 
 ---
 
@@ -687,7 +687,7 @@ reglage `registration_enabled`, qui restait ouvert pendant tout l'incident :
 ```bash
 /opt/alt/php84/usr/bin/php artisan tinker --execute="
 foreach (App\Models\Category::all() as \$c) {
-    \$c->registration_closes_at = Illuminate\Support\Carbon::parse('2026-11-30 23:59:59', 'Africa/Douala')->utc();
+    \$c->registration_closes_at = Illuminate\Support\Carbon::parse('2027-02-20 23:59:59', 'Africa/Douala')->utc();
     \$c->save();
 }"
 ```
@@ -699,13 +699,13 @@ Trois points a ne pas rater :
   etait stocke tel quel puis relu en UTC : la cloture tombait une heure trop
   tard.
 - **Le texte affiche est un reglage a part** : `registration_window`
-  (« Du 10 octobre au 30 novembre 2026 »). Le changer seul ne rouvre rien ;
+  (« Du 10 octobre 2026 au 20 fevrier 2027 »). Le changer seul ne rouvre rien ;
   changer la date seule laisse une phrase fausse sur le site.
 - **Le seeder doit suivre.** Sinon un `db:seed` remettrait l'ancienne date.
 
-Date actuelle : **30 novembre 2026**. Les castings sont annonces les 8 et
-16 novembre : ils tombent donc avant la cloture, a reconcilier avec
-l'organisation si les dossiers doivent etre valides avant.
+Date actuelle : **20 fevrier 2027**. Une migration de donnees met a jour les
+categories et le texte public sur les bases deja installees. Les castings
+annonces les 8 et 16 novembre 2026 tombent avant la cloture.
 
 ### Backend des votes : reconstruit et valide (15 novembre 2026)
 
